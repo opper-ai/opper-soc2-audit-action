@@ -1,6 +1,7 @@
-import { Agent } from "@opperai/agents";
+import { Agent } from "./agent.ts";
 import { z } from "zod";
 import { createTools } from "./tools.ts";
+import { resolveModel } from "./agents.ts";
 
 const FixResultSchema = z.object({
   fixable: z.boolean().describe("Whether the issue could be fixed in code"),
@@ -9,10 +10,8 @@ const FixResultSchema = z.object({
 export type FixResult = z.infer<typeof FixResultSchema>;
 
 export function createFixAgent(owner: string, repo: string, localPath: string) {
-  const model = process.env.MODEL;
-  if (!model) throw new Error("MODEL environment variable is not set.");
   const { listRepoFiles, readFile, searchCode, searchAndReplace } = createTools(owner, repo, localPath);
-  return new Agent<string, FixResult>({
+  return new Agent<FixResult>({
     name: "FixAgent",
     instructions: `You are an automated code fixer. You are given a SOC2 compliance finding with a file path.
 Your job is to apply a minimal, targeted fix to the code.
@@ -28,7 +27,7 @@ Guidelines:
 Use owner="${owner}" and repo="${repo}" for all tool calls.`,
     tools: [listRepoFiles, readFile, searchCode, searchAndReplace],
     outputSchema: FixResultSchema,
-    model,
+    model: resolveModel(),
     maxIterations: 20,
   });
 }

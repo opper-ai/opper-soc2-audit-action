@@ -30,3 +30,29 @@ jobs:
 
       - name: Test
         run: npm test
+
+  # Runs the action itself with a key Opper rejects. The step must fail and still leave
+  # a report marked incomplete, never pass with 0 findings. No secret is needed.
+  action-fails-on-api-errors:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Run the action with an invalid Opper key
+        id: audit
+        uses: ./
+        continue-on-error: true
+        with:
+          opper-api-key: invalid-key-for-ci
+
+      - name: Check the step failed and left an incomplete report
+        env:
+          OUTCOME: ${{ steps.audit.outcome }}
+          REPORT: ${{ steps.audit.outputs.report-path }}
+          TOTAL: ${{ steps.audit.outputs.total-findings }}
+        run: |
+          test "$OUTCOME" = "failure" || { echo "::error::Expected the audit step to fail, got '$OUTCOME'"; exit 1; }
+          test -f "$REPORT" || { echo "::error::Expected a report at '$REPORT'"; exit 1; }
+          grep -q "Audit incomplete" "$REPORT" || { echo "::error::The report is not marked incomplete"; exit 1; }
+          test -z "$TOTAL" || { echo "::error::Expected no total-findings output, got '$TOTAL'"; exit 1; }

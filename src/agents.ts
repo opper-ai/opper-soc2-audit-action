@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Agent } from "@opperai/agents";
+import { Agent } from "./agent.ts";
 import { AgentFindingsSchema, type AgentFindings } from "./schemas.ts";
 import { createTools } from "./tools.ts";
 
@@ -12,8 +12,12 @@ function loadSOC2Reference(filename: string): string {
   return readFileSync(join(docsDir, filename), "utf-8");
 }
 
-const model = process.env.MODEL;
-if (!model) throw new Error("MODEL environment variable is not set. Set MODEL to an Opper model identifier (e.g. gcp/claude-sonnet-4.5-eu).");
+// Same default as the action's model input, so local runs work without MODEL set.
+export const DEFAULT_MODEL = "vertexai/claude-sonnet-5-5-eu";
+
+export function resolveModel(): string {
+  return process.env.MODEL?.trim() || DEFAULT_MODEL;
+}
 
 const RESEARCH_METHODOLOGY = `
 ## Research methodology
@@ -30,7 +34,7 @@ Only report findings you have actually confirmed by reading the relevant code or
 
 export function createSecurityAgent(owner: string, repo: string, localPath: string) {
   const { listRepoFiles, readFile, searchCode, getRepoSettings, listWorkflows, listDependencies } = createTools(owner, repo, localPath);
-  return new Agent<string, AgentFindings>({
+  return new Agent<AgentFindings>({
     name: "SecurityAgent",
     instructions: `You are a SOC2 Security auditor (Common Criteria CC1-CC9). Audit the GitHub repository for security compliance.
 
@@ -52,14 +56,14 @@ ${RESEARCH_METHODOLOGY}
 Return findings with severity levels and actionable recommendations.`,
     tools: [listRepoFiles, readFile, searchCode, getRepoSettings, listWorkflows, listDependencies],
     outputSchema: AgentFindingsSchema,
-    model,
+    model: resolveModel(),
     maxIterations: 30,
   });
 }
 
 export function createAvailabilityAgent(owner: string, repo: string, localPath: string) {
   const { listRepoFiles, readFile, searchCode, listWorkflows } = createTools(owner, repo, localPath);
-  return new Agent<string, AgentFindings>({
+  return new Agent<AgentFindings>({
     name: "AvailabilityAgent",
     instructions: `You are a SOC2 Availability auditor (Criteria A1). Audit the GitHub repository for availability compliance.
 
@@ -81,14 +85,14 @@ ${RESEARCH_METHODOLOGY}
 Return findings with severity levels and actionable recommendations.`,
     tools: [listRepoFiles, readFile, searchCode, listWorkflows],
     outputSchema: AgentFindingsSchema,
-    model,
+    model: resolveModel(),
     maxIterations: 30,
   });
 }
 
 export function createProcessingIntegrityAgent(owner: string, repo: string, localPath: string) {
   const { listRepoFiles, readFile, searchCode, listWorkflows } = createTools(owner, repo, localPath);
-  return new Agent<string, AgentFindings>({
+  return new Agent<AgentFindings>({
     name: "ProcessingIntegrityAgent",
     instructions: `You are a SOC2 Processing Integrity auditor (Criteria PI1). Audit the GitHub repository for processing integrity compliance.
 
@@ -110,14 +114,14 @@ ${RESEARCH_METHODOLOGY}
 Return findings with severity levels and actionable recommendations.`,
     tools: [listRepoFiles, readFile, searchCode, listWorkflows],
     outputSchema: AgentFindingsSchema,
-    model,
+    model: resolveModel(),
     maxIterations: 30,
   });
 }
 
 export function createConfidentialityAgent(owner: string, repo: string, localPath: string) {
   const { listRepoFiles, readFile, searchCode, getRepoSettings } = createTools(owner, repo, localPath);
-  return new Agent<string, AgentFindings>({
+  return new Agent<AgentFindings>({
     name: "ConfidentialityAgent",
     instructions: `You are a SOC2 Confidentiality auditor (Criteria C1). Audit the GitHub repository for confidentiality compliance.
 
@@ -139,14 +143,14 @@ ${RESEARCH_METHODOLOGY}
 Return findings with severity levels and actionable recommendations.`,
     tools: [listRepoFiles, readFile, searchCode, getRepoSettings],
     outputSchema: AgentFindingsSchema,
-    model,
+    model: resolveModel(),
     maxIterations: 30,
   });
 }
 
 export function createPrivacyAgent(owner: string, repo: string, localPath: string) {
   const { listRepoFiles, readFile, searchCode } = createTools(owner, repo, localPath);
-  return new Agent<string, AgentFindings>({
+  return new Agent<AgentFindings>({
     name: "PrivacyAgent",
     instructions: `You are a SOC2 Privacy auditor (Criteria P1-P8). Audit the GitHub repository for privacy compliance.
 
@@ -168,7 +172,7 @@ ${RESEARCH_METHODOLOGY}
 Return findings with severity levels and actionable recommendations.`,
     tools: [listRepoFiles, readFile, searchCode],
     outputSchema: AgentFindingsSchema,
-    model,
+    model: resolveModel(),
     maxIterations: 30,
   });
 }

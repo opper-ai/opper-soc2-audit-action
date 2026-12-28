@@ -1,4 +1,4 @@
-import type { AgentFindings, Finding, Severity } from "./schemas.ts";
+import type { AgentFailure, AgentFindings, Finding, Severity } from "./schemas.ts";
 import type { AuditStats } from "./stats.ts";
 import { computeStats } from "./stats.ts";
 
@@ -8,24 +8,42 @@ function mdCell(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n|\r/g, " ");
 }
 
-export function generateReport(repo: string, allFindings: AgentFindings[], stats?: AuditStats): string {
-  const { riskLevel, totalFindings } = stats ?? computeStats(repo, allFindings);
+export function generateReport(
+  repo: string,
+  allFindings: AgentFindings[],
+  stats?: AuditStats,
+  failures: AgentFailure[] = [],
+): string {
+  const { riskLevel, totalFindings } = stats ?? computeStats(repo, allFindings, failures);
   const today = new Date().toISOString().split("T")[0];
+  const incomplete = failures.length > 0;
 
-  const lines: string[] = [
-    `# SOC2 Compliance Report`,
-    ``,
+  const lines: string[] = [`# SOC2 Compliance Report`, ``];
+
+  if (incomplete) {
+    const total = allFindings.length + failures.length;
+    lines.push(
+      `> **Audit incomplete.** ${failures.length} of ${total} categories could not be checked because their agent failed. ` +
+        `The findings below cover only the categories that finished. This is not a clean result.`,
+      ``,
+    );
+  }
+
+  lines.push(
     `**Repository:** ${repo}`,
     `**Date:** ${today}`,
-    `**Overall Risk Level:** ${riskLevel}`,
-    `**Total Findings:** ${totalFindings}`,
+    `**Overall Risk Level:** ${riskLevel}${incomplete ? " (audit incomplete)" : ""}`,
+    `**Total Findings:** ${totalFindings}${incomplete ? " (in the categories that finished)" : ""}`,
     ``,
     `## Executive Summary`,
     ``,
-  ];
+  );
 
   for (const af of allFindings) {
     lines.push(`- **${mdCell(af.criteria)}** (${mdCell(af.control_reference)}): ${mdCell(af.summary)} (${af.findings.length} findings)`);
+  }
+  for (const f of failures) {
+    lines.push(`- **${mdCell(f.criteria)}**: NOT CHECKED. The agent failed: ${mdCell(f.error.slice(0, 500))}`);
   }
   lines.push("");
 

@@ -1,14 +1,16 @@
-import type { AgentFindings, Severity } from "./schemas.ts";
+import type { AgentFailure, AgentFindings, Severity } from "./schemas.ts";
 
 export interface AuditStats {
   categoriesChecked: number;
+  /** Categories whose agent failed. When above 0 the audit is incomplete and riskLevel is "Unknown". */
+  categoriesFailed: number;
   totalFindings: number;
   severityCounts: Record<Severity, number>;
   riskLevel: string;
   categoryBreakdown: { category: string; count: number }[];
 }
 
-export function computeStats(repo: string, allFindings: AgentFindings[]): AuditStats {
+export function computeStats(repo: string, allFindings: AgentFindings[], failures: AgentFailure[] = []): AuditStats {
   const severityCounts: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
 
   for (const af of allFindings) {
@@ -23,6 +25,8 @@ export function computeStats(repo: string, allFindings: AgentFindings[]): AuditS
   if (severityCounts.critical > 0) riskLevel = "Critical";
   else if (severityCounts.high > 0) riskLevel = "High";
   else if (severityCounts.medium > 0) riskLevel = "Medium";
+  // An incomplete audit has no overall risk level: a failed category may hide anything.
+  if (failures.length > 0) riskLevel = "Unknown";
 
   const categoryCounts = new Map<string, number>();
   for (const af of allFindings) {
@@ -36,6 +40,7 @@ export function computeStats(repo: string, allFindings: AgentFindings[]): AuditS
 
   return {
     categoriesChecked: categoryCounts.size,
+    categoriesFailed: failures.length,
     totalFindings,
     severityCounts,
     riskLevel,
@@ -52,6 +57,7 @@ export function formatStats(stats: AuditStats): string {
     `| Metric | Value |`,
     `|--------|-------|`,
     `| Categories checked | ${stats.categoriesChecked} |`,
+    ...(stats.categoriesFailed > 0 ? [`| Categories not checked (failed) | ${stats.categoriesFailed} |`] : []),
     `| Total findings | ${stats.totalFindings} |`,
     `| Risk level | **${stats.riskLevel}** |`,
     "",

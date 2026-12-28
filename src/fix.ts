@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { HookEvents } from "@opperai/agents";
+import type { OpperClient } from "./opper.ts";
 import type { Finding } from "./schemas.ts";
 import { slugify } from "./issues.ts";
 import { createFixAgent } from "./fix-agent.ts";
@@ -32,20 +32,20 @@ function changedFiles(localPath: string, baselineDirty?: Set<string>): string[] 
   return files;
 }
 
+/** "agent-error" means the fix agent's model calls failed; every other outcome is a normal result. */
+export type FixOutcome = "pr" | "not-fixable" | "no-change" | "git-error" | "agent-error";
+
 export async function attemptFix(
   owner: string,
   repo: string,
   localPath: string,
   finding: Finding,
   issueNumber: number,
-  parentSpanId: string,
-): Promise<void> {
+  client: OpperClient,
+  parentSpanId?: string,
+): Promise<FixOutcome> {
   console.log(`  [fix] Attempting fix for #${issueNumber}: ${finding.title}`);
   const agent = createFixAgent(owner, repo, localPath);
-
-  agent.registerHook(HookEvents.BeforeTool, ({ tool, input }: { tool: { name: string }; input?: unknown }) => {
-    console.log(`  [fix/${issueNumber}] ${tool.name}`, JSON.stringify(input ?? {}).slice(0, 80));
-  });
 
   // Record pre-existing dirty files so we don't attribute them to the agent
   const baselineDirty = new Set(
@@ -63,22 +63,29 @@ Recommendation: ${finding.recommendation}`;
 
   let result: { fixable: boolean; explanation: string };
   try {
-    const { result: r } = await agent.run(prompt, parentSpanId);
-    result = r;
+    result = await agent.run(prompt, {
+      client,
+      parentSpanId,
+      onToolCall: (tool, input) => {
+        console.log(`  [fix/${issueNumber}] ${tool}`, JSON.stringify(input ?? {}).slice(0, 80));
+      },
+    });
   } catch (e) {
     console.error(`  [fix] Agent error: ${e instanceof Error ? e.message : String(e)}`);
-    return;
+    // Undo any edits the agent made before it failed, so the next fix starts clean.
+    for (const file of changedFiles(localPath, baselineDirty)) git(["checkout", "HEAD", "--", file], localPath);
+    return "agent-error";
   }
 
   if (!result.fixable) {
     console.log(`  [fix] Not fixable: ${result.explanation}`);
-    return;
+    return "not-fixable";
   }
 
   const changed = changedFiles(localPath, baselineDirty);
   if (changed.length === 0) {
     console.log(`  [fix] Agent said fixable but no files were changed`);
-    return;
+    return "no-change";
   }
 
   const branch = branchName(issueNumber, finding.title);
@@ -88,7 +95,7 @@ Recommendation: ${finding.recommendation}`;
     console.error(`  [fix] Failed to create branch ${branch} (may already exist from a previous run)`);
     git(["restore", "--staged", "."], localPath);
     git(["restore", "."], localPath);
-    return;
+    return "git-error";
   }
 
   git(["add", "-A"], localPath);
@@ -96,7 +103,7 @@ Recommendation: ${finding.recommendation}`;
   if (!git(["commit", "-m", commitMsg], localPath).ok) {
     console.error(`  [fix] Failed to commit`);
     git(["checkout", baseBranch], localPath);
-    return;
+    return "git-error";
   }
 
   const token = process.env.GITHUB_TOKEN ?? "";
@@ -107,7 +114,7 @@ Recommendation: ${finding.recommendation}`;
   if (!git(["push", "--force-with-lease", remote, branch], localPath).ok) {
     console.error(`  [fix] Failed to push branch ${branch}`);
     git(["checkout", baseBranch], localPath);
-    return;
+    return "git-error";
   }
 
   const prBody = `## Automated SOC2 fix\n\n**Finding:** ${finding.title}\n**SOC2 Reference:** ${finding.soc2_reference}\n\n${result.explanation}\n\nCloses #${issueNumber}\n\n---\n*Automated fix by [opper-soc2-audit-action](https://github.com/opper-ai/opper-soc2-audit-action)*`;
@@ -120,6 +127,7 @@ Recommendation: ${finding.recommendation}`;
     "--body", prBody,
   ]);
 
+  let outcome: FixOutcome = "pr";
   if (pr.ok) {
     console.log(`  [fix] PR created: ${pr.stdout}`);
   } else {
@@ -129,8 +137,10 @@ Recommendation: ${finding.recommendation}`;
       console.log(`  [fix] PR already exists: ${JSON.parse(existing.stdout).url}`);
     } else {
       console.error(`  [fix] Failed to create PR`);
+      outcome = "git-error";
     }
   }
 
   git(["checkout", baseBranch], localPath);
+  return outcome;
 }
