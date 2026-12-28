@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.5](https://github.com/opper-ai/opper-soc2-audit-action/compare/v1.0.4...v1.0.5) (2026-12-28)
+
+
+### Bug Fixes
+
+* call Opper's /v3/compat API and fail the step on model errors ([#9](https://github.com/opper-ai/opper-soc2-audit-action/issues/9)) ([1380183](https://github.com/opper-ai/opper-soc2-audit-action/commit/13801831cb189d9d62f188bdccbc8a2ec65c6684))
+
 ## [1.0.4](https://github.com/opper-ai/opper-soc2-audit-action/compare/v1.0.3...v1.0.4) (2026-03-09)
 
 
