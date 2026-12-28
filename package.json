@@ -12,12 +12,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@opperai/agents": "^0.8.0",
-    "zod": "^3.22.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/node": "^20.0.0",
     "tsx": "^4.0.0",
-    "typescript": "^5.3.0",
-    "@types/node": "^20.0.0"
+    "typescript": "^5.3.0"
   }
 }

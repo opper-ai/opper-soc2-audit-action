@@ -1,6 +1,6 @@
-import { HookEvents, createOpperClient } from "@opperai/agents";
-import type { Agent } from "@opperai/agents";
-import type { AgentFindings } from "./schemas.ts";
+import type { Agent } from "./agent.ts";
+import type { OpperClient } from "./opper.ts";
+import type { AgentFailure, AgentFindings } from "./schemas.ts";
 import { cloneRepo } from "./tools.ts";
 import {
   createSecurityAgent,
@@ -10,63 +10,97 @@ import {
   createPrivacyAgent,
 } from "./agents.ts";
 
-type AgentFactory = (owner: string, repo: string, localPath: string) => Agent<string, AgentFindings>;
+export type AgentFactory = (owner: string, repo: string, localPath: string) => Agent<AgentFindings>;
+
+export interface AuditAgent {
+  factory: AgentFactory;
+  name: string;
+}
+
+export interface AuditOutcome {
+  /** Results of the categories whose agent finished. */
+  findings: AgentFindings[];
+  /** Categories whose agent failed. A non-empty list means the audit is incomplete. */
+  failures: AgentFailure[];
+}
+
+export const AUDIT_AGENTS: AuditAgent[] = [
+  { factory: createSecurityAgent, name: "Security" },
+  { factory: createAvailabilityAgent, name: "Availability" },
+  { factory: createProcessingIntegrityAgent, name: "Processing Integrity" },
+  { factory: createConfidentialityAgent, name: "Confidentiality" },
+  { factory: createPrivacyAgent, name: "Privacy" },
+];
 
 async function runAgent(
-  factory: AgentFactory,
-  name: string,
+  { factory, name }: AuditAgent,
   owner: string,
   repo: string,
   localPath: string,
-  parentSpanId: string,
-): Promise<AgentFindings> {
+  client: OpperClient,
+  parentSpanId: string | undefined,
+): Promise<{ ok: true; findings: AgentFindings } | { ok: false; failure: AgentFailure }> {
   console.log(`  [${owner}/${repo}] Starting ${name} audit...`);
-  const agent = factory(owner, repo, localPath);
-
-  agent.registerHook(HookEvents.BeforeTool, ({ tool, input }: { tool: { name: string }; input?: unknown }) => {
-    console.log(`  [${owner}/${repo}/${name}] ${tool.name}`, JSON.stringify(input ?? {}).slice(0, 100));
-  });
-
   try {
-    const { result } = await agent.run(
+    const agent = factory(owner, repo, localPath);
+    const result = await agent.run(
       `Audit the GitHub repository ${owner}/${repo} for SOC2 ${name} compliance. Use owner="${owner}" and repo="${repo}" when calling tools.`,
-      parentSpanId,
+      {
+        client,
+        parentSpanId,
+        onToolCall: (tool, input) => {
+          console.log(`  [${owner}/${repo}/${name}] ${tool}`, JSON.stringify(input ?? {}).slice(0, 100));
+        },
+      },
     );
     console.log(`  [${owner}/${repo}] ${name}: ${result.findings.length} findings`);
-    return result;
+    return { ok: true, findings: result };
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
-    console.error(`  [${owner}/${repo}] ${name} agent error: ${msg}`);
-    return {
-      criteria: name,
-      control_reference: "N/A",
-      summary: `Agent error: ${msg.slice(0, 200)}`,
-      findings: [],
-    };
+    console.error(`  [${owner}/${repo}] ${name} agent failed: ${msg}`);
+    return { ok: false, failure: { criteria: name, error: msg } };
   }
 }
 
-export async function runAudit(owner: string, repo: string): Promise<AgentFindings[]> {
-  const localPath = cloneRepo(owner, repo);
-
-  const client = createOpperClient(process.env.OPPER_API_KEY);
-  const span = await client.createSpan({ name: `soc2-audit/${owner}/${repo}` });
-
-  const agents = [
-    { factory: createSecurityAgent, name: "Security" },
-    { factory: createAvailabilityAgent, name: "Availability" },
-    { factory: createProcessingIntegrityAgent, name: "Processing Integrity" },
-    { factory: createConfidentialityAgent, name: "Confidentiality" },
-    { factory: createPrivacyAgent, name: "Privacy" },
-  ];
-
-  console.log(`\nAuditing ${owner}/${repo} (${localPath}) — running ${agents.length} agents in parallel...`);
-
+/** Runs the agents in parallel. A failed agent never counts as a category with no findings. */
+export async function runAgents(
+  agents: AuditAgent[],
+  owner: string,
+  repo: string,
+  localPath: string,
+  client: OpperClient,
+  parentSpanId?: string,
+): Promise<AuditOutcome> {
   const results = await Promise.all(
-    agents.map(({ factory, name }) => runAgent(factory, name, owner, repo, localPath, span.id)),
+    agents.map((agent) => runAgent(agent, owner, repo, localPath, client, parentSpanId)),
   );
+  const outcome: AuditOutcome = { findings: [], failures: [] };
+  for (const r of results) {
+    if (r.ok) outcome.findings.push(r.findings);
+    else outcome.failures.push(r.failure);
+  }
+  return outcome;
+}
 
-  await client.updateSpan(span.id, { repo: `${owner}/${repo}`, findings: results.flatMap((r) => r.findings).length });
+export async function runAudit(owner: string, repo: string, client: OpperClient): Promise<AuditOutcome> {
+  const localPath = cloneRepo(owner, repo);
+  const spanId = await client.createSpan(`soc2-audit/${owner}/${repo}`);
 
-  return results;
+  console.log(`\nAuditing ${owner}/${repo} (${localPath}): running ${AUDIT_AGENTS.length} agents in parallel...`);
+  if (spanId) console.log(`  Opper trace span: ${spanId}`);
+  const outcome = await runAgents(AUDIT_AGENTS, owner, repo, localPath, client, spanId);
+
+  const summary = {
+    repo: `${owner}/${repo}`,
+    findings: outcome.findings.flatMap((r) => r.findings).length,
+    failed_categories: outcome.failures.map((f) => f.criteria),
+  };
+  await client.endSpan(spanId, {
+    output: JSON.stringify(summary),
+    ...(outcome.failures.length > 0
+      ? { error: `${outcome.failures.length} of ${AUDIT_AGENTS.length} categories failed` }
+      : {}),
+  });
+
+  return outcome;
 }

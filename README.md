@@ -2,6 +2,8 @@
 
 AI-powered SOC2 compliance auditor for GitHub repositories. Runs five specialized agents that check your repo against SOC2 Trust Service Criteria and produce a detailed findings report.
 
+> **Upgrading from 1.0.4 or earlier:** those versions call Opper's Call API, which was retired on 2026-11-01. Every run on them passes with 0 findings and risk "Low" without checking anything. Use the latest `v1` (or `@main`): it calls Opper's OpenAI-compatible API and fails the step when the model calls fail.
+
 ## What it checks
 
 | Agent | SOC2 Criteria | Examples |
@@ -47,9 +49,9 @@ jobs:
 
 | Input | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `opper-api-key` | Yes | — | Opper API key for the LLM agents |
+| `opper-api-key` | Yes | | Opper API key for the LLM agents |
 | `github-token` | No | `github.token` | GitHub token with read access to the repo |
-| `model` | No | `gcp/claude-sonnet-4.5-eu` | Opper model identifier for the agents |
+| `model` | No | `vertexai/claude-sonnet-5-5-eu` | Opper model identifier for the agents. Use a chat model that supports tool calling (see the [model list](https://api.opper.ai/v3/models)). The default runs in the EU. |
 | `upload-artifact` | No | `true` | Upload the report as a workflow artifact |
 | `create-issues` | No | `false` | Create/update GitHub Issues for critical and high findings |
 | `auto-fix` | No | `false` | Attempt code fixes via Opper agent and open PRs (implies `create-issues`) |
@@ -66,6 +68,16 @@ jobs:
 | `low` | Number of low-severity findings |
 | `risk-level` | Overall risk level (`Critical`, `High`, `Medium`, `Low`) |
 | `categories-checked` | Number of SOC2 categories checked |
+
+### When the audit fails
+
+The step fails when any agent cannot finish, for example because the API key is wrong, the model is not available to your key, your Opper balance is used up, or the API keeps answering with errors after retries. An audit that did not run never passes as a clean one:
+
+- The report is still written, uploaded and added to the step summary, marked **Audit incomplete**, with the error for each category that was not checked.
+- `report-path` is set; the count outputs and `risk-level` are left empty.
+- No issues or fix PRs are created.
+
+With `auto-fix`, the step also fails when a fix agent's model calls fail.
 
 ## Examples
 
@@ -104,7 +116,7 @@ steps:
 - uses: opper-ai/opper-soc2-audit-action@main
   with:
     opper-api-key: ${{ secrets.OPPER_API_KEY }}
-    model: "anthropic/claude-sonnet-4"
+    model: "anthropic/claude-sonnet-5-5"
 ```
 
 ### Skip artifact upload
@@ -119,7 +131,13 @@ steps:
 - run: cat ${{ steps.audit.outputs.report-path }}
 ```
 
+## How it calls Opper
+
+Each agent is a tool-calling loop on Opper's OpenAI-compatible Chat Completions API (`POST https://api.opper.ai/v3/compat/chat/completions`), authenticated with your Opper API key. The agent reads the repository through its tools and ends by calling a `submit_result` tool whose arguments are checked against the findings schema. It never sets `temperature`, never forces a tool choice and never prefills the answer, since current Claude models refuse all three. The calls of one audit are grouped in one trace in the Opper platform.
+
 ## Local usage
+
+Needs Node 20 or later and the [GitHub CLI](https://cli.github.com/) (`gh`).
 
 ```bash
 export OPPER_API_KEY="your-key"
@@ -128,10 +146,10 @@ npm ci
 npx tsx src/main.ts owner/repo
 ```
 
-Override the model:
+The exit code is 1 when any model call failed. Override the model:
 
 ```bash
-MODEL="anthropic/claude-sonnet-4" npx tsx src/main.ts owner/repo
+MODEL="anthropic/claude-sonnet-5-5" npx tsx src/main.ts owner/repo
 ```
 
 ## Report

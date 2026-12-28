@@ -21,3 +21,9 @@ export const AgentFindingsSchema = z.object({
   findings: z.array(FindingSchema).describe("List of findings"),
 });
 export type AgentFindings = z.infer<typeof AgentFindingsSchema>;
+
+/** A trust service criteria category whose agent could not finish (a failed model call, for example). */
+export interface AgentFailure {
+  criteria: string;
+  error: string;
+}
